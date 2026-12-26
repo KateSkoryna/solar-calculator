@@ -2,7 +2,7 @@
 
 This plan turns [`implementation-plan.md`](./implementation-plan.md) and [`design-guidelines.md`](./design-guidelines.md) into small steps that an AI agent (Claude Sonnet 5.5) executes one at a time inside the `/loop` skill. The owner reviews every step before the next one starts.
 
-Milestones are numbered in the order they run (1 → 8). They do not match the milestone numbers in `implementation-plan.md` or the older headings in `key-concepts.md`.
+Milestones are numbered in the order they run (1 → 8), with one exception: Milestone 9 (transit case study) was added later and runs right after Milestone 5, as its rows in the Progress table show. They do not match the milestone numbers in `implementation-plan.md` or the older headings in `key-concepts.md`.
 
 ---
 
@@ -176,6 +176,16 @@ Status values: `TODO` · `IN PROGRESS` · `REVIEW` · `CHANGES` · `BLOCKED` · 
 | 5.10 | Live UI and import screen                          | TODO   |                                             |
 | 5.11 | Python CI and coverage                             | TODO   |                                             |
 | 5.12 | Deployment configuration for the worker host       | TODO   | Owner must choose Railway or Fly.io first   |
+| 9.1  | Transit case brief and data inventory              | TODO   |                                             |
+| 9.2  | GTFS import for one Berlin bus line                | TODO   |                                             |
+| 9.3  | Route-aware roof yield with shading                | TODO   |                                             |
+| 9.4  | Transit demo fleet, forecast and sensitivity       | TODO   |                                             |
+| 9.5  | Simulated CAN frames and the decoder pipeline      | TODO   |                                             |
+| 9.6  | Live bus positions on the line                     | TODO   |                                             |
+| 9.7  | Forecast vs. actual and fault detection            | TODO   |                                             |
+| 9.8  | Transit case study page                            | TODO   |                                             |
+| 9.9  | Monthly forecast-vs-actual report via n8n          | TODO   | Owner imports the workflow into n8n         |
+| 9.10 | Case study README and architecture                 | TODO   |                                             |
 | 6.1  | PostgreSQL full-text search                        | TODO   |                                             |
 | 6.2  | Search UI                                          | TODO   |                                             |
 | 6.3  | Table view for every chart                         | TODO   |                                             |
@@ -215,6 +225,7 @@ These are settled. Steps rely on them; do not revisit them without the owner.
 - **Onboarding:** a new user (Google or email link) lands on an onboarding page that asks for their name and company; this creates their fleet with them as `OWNER`.
 - **PDF reports:** only for saved fleet calculations (Milestone 4). The public results page has Share and Save, not Download PDF.
 - **Telemetry data:** a simulator feeds the demo fleet; real users import a trip-log CSV. No proprietary or employer data is used anywhere.
+- **Transit case study (Milestone 9):** a hypothetical Berlin public-transport operator, never presented as a real BVG engagement. No BVG logo or brand assets. Public data (VBB GTFS, bvg.transport.rest positions, PVGIS) is real; fleet facts are labelled assumptions; panel telemetry is simulated. Every number on the case study page carries one of three badges: `REAL_DATA`, `ASSUMPTION`, `SIMULATED`.
 - **LLM provider for step 4.5:** not decided. The step stays `BLOCKED` until the owner writes the choice in its Notes.
 
 ---
@@ -925,6 +936,177 @@ Also a Python deep dive: every step's concepts go into `docs/key-concepts.md` wi
   2. A test proves the SSE route uses `DATABASE_DIRECT_URL` when set.
   3. Standard checks S1–S3, S7–S10 pass.
 - **Owner actions:** create the service on the chosen provider, set the variables, deploy, and confirm the demo fleet updates live in production.
+
+---
+
+## Milestone 9: Transit Fleet Case Study (Hypothetical Berlin Operator)
+
+Runs right after Milestone 5. Branch: `milestone-9-transit-case-study`.
+
+### Goal
+
+At the end of this milestone the project contains one end-to-end, honest case study that shows how SunFleet would serve a public-transport operator:
+
+> A hypothetical Berlin bus operator asks whether roof solar panels pay off on its fleet. SunFleet delivers (1) a **feasibility forecast** for one real line (bus 100) and two bus types (12 m diesel, 12 m electric), with three scenarios, a shading factor and a sensitivity analysis; (2) a **live monitoring view** with real bus positions on the line and per-bus panel health decoded from simulated CAN telemetry; (3) a **monthly forecast-vs-actual report** delivered by email through n8n.
+
+The case study demonstrates system thinking, not a sales pitch: it shows where forecast and reality diverge and how the system catches it. It mirrors, in miniature, the production pipeline the owner worked with (CAN bus → telematics → message queue → warehouse → dashboard), with the CAN decoder written here from scratch.
+
+**Out of scope for this milestone:** more than one line, ranking lines by payback, side or back panels, real vehicle telemetry, any BVG branding. These stay as "Next steps" in the case study README.
+
+**Product rules for every step:**
+
+- The operator is always "a hypothetical Berlin transit operator". Never write "BVG asked us" or similar. The disclaimer constant from 9.1 appears on every case study surface.
+- Diesel buses save fuel through a lower alternator load (the 24 V system powered by solar); electric buses save depot charging energy. Reuse `alternatorFuelSavings` and `directChargingSavings`; do not add a fuel-tank-level metric.
+- Every number shown has a provenance badge: `REAL_DATA`, `ASSUMPTION` or `SIMULATED`.
+
+### Step 9.1 — Transit case brief and data inventory
+
+- **Depends on:** 5.12
+- **Purpose:** Fix the scope, the assumptions and the honesty rules before any code.
+- **Concepts to learn:** writing a client brief, separating real data from assumptions from simulation, data licences and attribution, sensitivity analysis
+- **Instructions:**
+  1. Create `docs/transit-case-study.md` with sections: Client brief (hypothetical operator, fleet of 1,000 buses, of which the case models line 100 only), Questions the client asks, Deliverables (the three from the Goal), Data inventory, Assumptions, Shading, Disclaimer, Next steps.
+  2. Data inventory: a table with columns Data, Category (`REAL_DATA` / `ASSUMPTION` / `SIMULATED`), Source, Licence and attribution, Refresh. Rows at least: VBB GTFS static (routes, trips, stop times, shapes), live vehicle positions from `v6.bvg.transport.rest` `/radar`, PVGIS TMY, diesel and electricity prices (reuse 2.1 sources), fleet composition, roof kWp per bus type, 24 V auxiliary load, shading factor, panel telemetry. Read the VBB open-data page and the bvg.transport.rest docs and record the licence and rate limit (100 requests/minute) exactly as published; `bvg.transport.rest` is a community service, not an official BVG API, so say so.
+  3. Assumptions: for each bus type a pessimistic / realistic / optimistic value for roof kWp, auxiliary load, daily operating hours and daily km, each with a source or the word "assumed". Add them to the assumption set in `lib/assumptions/` as a new `TRANSIT_BUS_PRESETS` constant keyed by `DIESEL_12M` and `ELECTRIC_12M` (do not change existing `BUS` defaults).
+  4. Shading: define per-line shade loss as three scenario values (e.g. pessimistic 35 %, realistic 20 %, optimistic 10 %), marked `ASSUMPTION`, with one paragraph on why urban street canyons make this the largest uncertainty.
+  5. Add `lib/transit-case-study.ts` with `TRANSIT_CASE_DISCLAIMER_KEY`, `TRANSIT_CASE_LINE = "100"`, `TRANSIT_BUS_TYPES` and the provenance enum `DATA_PROVENANCE = ["REAL_DATA", "ASSUMPTION", "SIMULATED"]`. Add the disclaimer text to all three message files.
+- **Definition of done:**
+  1. `docs/transit-case-study.md` has all eight sections; every row of the data inventory has a category and a source; every assumption has three scenario values.
+  2. Jest: `TRANSIT_BUS_PRESETS` has both bus types, every value satisfies pessimistic ≤ realistic ≤ optimistic in the direction that favours solar (test states the direction per field).
+  3. The words "BVG asked", "client BVG" and "BVG logo" appear nowhere in the repository (`grep -rni` output in the summary).
+  4. Standard checks S1–S3, S8–S10 pass.
+
+### Step 9.2 — GTFS import for one Berlin bus line
+
+- **Depends on:** 9.1, 5.4
+- **Purpose:** Real route geometry and service hours for line 100, without depending on the network in tests.
+- **Concepts to learn:** the GTFS data model (routes, trips, stop_times, shapes, calendar), streaming large CSVs, building small reproducible fixtures from big datasets
+- **Instructions:**
+  1. In Prisma add `TransitLine` (`id`, `fleetId`, `gtfsRouteId`, `shortName`, `shapeGeoJson Json`, `lengthKm`, `importedAt`, `gtfsFeedVersion`) and `TransitServiceDay` (`lineId`, `weekday`, `tripCount`, `firstDepartureMinutes`, `lastArrivalMinutes`, `serviceKm`; unique `[lineId, weekday]`). Migrate.
+  2. Create `services/telemetry/telemetry/gtfs/import_line.py`: a pure function that takes paths to GTFS files and a route short name and returns the line shape (longest shape of the route), length in km and per-weekday service figures. Stream the files with `csv` and only keep rows of the chosen route.
+  3. Add a CLI `uv run python -m telemetry.gtfs.import_line --gtfs-dir <path> --route 100 --fleet <id>` that stores the result. The agent does not download the full feed into the repository.
+  4. Create `tests/fixtures/gtfs_line_100/` with a hand-trimmed subset (one route, a few trips, their stop times, one shape, one calendar row) and a `README.md` in that folder describing how it was cut and the feed version.
+- **Definition of done:**
+  1. pytest with the fixture: the route is found by short name; the shape has ≥ 2 points and a length within ±5 % of the haversine sum of its points; trip counts per weekday match the fixture; an unknown route raises a clear error.
+  2. Standard check S5 passes.
+  3. Standard checks S1–S3, S7–S10 pass.
+
+### Step 9.3 — Route-aware roof yield with shading
+
+- **Depends on:** 9.2, 5.5
+- **Purpose:** Turn sun, service hours and shade into kWh per bus per month.
+- **Concepts to learn:** weighting irradiance by operating hours, applying derating factors, why depot parking hours also produce energy, propagating scenarios through a pipeline
+- **Instructions:**
+  1. Create `telemetry/solar/route_yield.py`: from the 5.5 hourly ROOF irradiance for the line's centroid, compute monthly kWh per kWp split into `IN_SERVICE` (hours between first departure and last arrival) and `PARKED` (other daylight hours, assuming open-air depot parking), then apply the shade loss to `IN_SERVICE` only.
+  2. Return results for all three scenarios using the 9.1 shade values.
+  3. Add `GET /fleets/{fleet_id}/transit-lines/{line_id}/yield` (fleet scope). Regenerate the TypeScript types.
+- **Definition of done:**
+  1. pytest with the Berlin TMY fixture: pessimistic < realistic < optimistic annual yield; zero shade equals the 5.5 ROOF yield within 1 %; December < June; the `IN_SERVICE` + `PARKED` sum never exceeds the unshaded total.
+  2. `npm run api:types:check` exits 0.
+  3. Standard checks S1–S3, S7–S10 pass.
+
+### Step 9.4 — Transit demo fleet, forecast and sensitivity
+
+- **Depends on:** 9.3
+- **Purpose:** The feasibility forecast the client actually reads.
+- **Concepts to learn:** reusing a pure engine with overridden inputs, sensitivity analysis (one input at a time), presenting a range instead of a point estimate
+- **Instructions:**
+  1. Extend `prisma/demo-seed.ts` with a fleet named "Hypothetical Berlin Transit Operator" containing two vehicle groups on line 100 (diesel 12 m, electric 12 m), with quantities from the brief and presets from 9.1, the line imported from the 9.2 fixture.
+  2. Run the existing engine for both groups with `yieldOverride` from 9.3 (source "PVGIS + pvlib, line 100, shaded"). Store the calculations like any fleet calculation.
+  3. Create `lib/transit-sensitivity.ts`: a pure function that reruns the engine with shade loss, kWp and fuel/electricity price each moved ±20 % from realistic and returns payback years per variation.
+- **Definition of done:**
+  1. Jest: the diesel group's savings breakdown contains alternator fuel and no direct charging; the electric group's contains direct charging and no alternator fuel; 20 % more shade never shortens payback; the sensitivity result has six variations per input group.
+  2. `npm run db:seed` on the local database creates the fleet and two calculations (SQL count in the summary).
+  3. Standard checks S1–S3, S5 (if the schema changed), S6, S8–S10 pass.
+
+### Step 9.5 — Simulated CAN frames and the decoder pipeline
+
+- **Depends on:** 9.4, 5.7
+- **Purpose:** Reproduce the production telemetry path in miniature, with the decoder written here.
+- **Concepts to learn:** CAN frames (arbitration ID, 8-byte payload), signal definitions in the style of a DBC file (start bit, length, byte order, scale, offset), bit manipulation in Python, a message queue between producer and consumer, how this maps to telematics → Pub/Sub → BigQuery in production
+- **Instructions:**
+  1. Create `telemetry/can/signals.py` with an invented, clearly fictional signal catalogue as constants: `SOLAR_CHARGER_STATUS` (panel power W, charger temperature °C, fault flag), `LOW_VOLTAGE_BATTERY` (24 V battery voltage, current), `ALTERNATOR` (output current; diesel only), `TRACTION_BATTERY` (state of charge %, charging power; electric only). Each signal: arbitration ID, start bit, length, little-endian, scale, offset, unit, min, max.
+  2. Create `telemetry/can/encode.py` and `telemetry/can/decode.py`: pure functions between a `{signal: value}` dict and `CanFrame(arbitration_id, data: bytes, timestamp)`. Do not use `cantools` in production code; it may be used in tests as an independent cross-check.
+  3. Extend the 5.6 simulator: for transit buses it produces CAN frames instead of readings and puts them on an `asyncio.Queue`. A consumer task decodes frames, aggregates them per bus into 5-minute `TelemetryReading` rows (`solarEnergyKwh`, `batteryVoltage`, `energyUsedKwh`) and stores them. Frames with an unknown ID or out-of-range values are counted and dropped.
+  4. Add seeded fault injection as constants: one diesel bus loses 60 % panel output from simulated day 10 (`DEGRADED`), one electric bus stops sending `SOLAR_CHARGER_STATUS` from day 15 (`OFFLINE`).
+  5. Add a short "Production mapping" table to `docs/transit-case-study.md`: each local component and its production equivalent.
+- **Definition of done:**
+  1. pytest: encode → decode round-trips every signal at min, max and a middle value within one scale step; decoding a frame from `cantools` with an equivalent DBC (test-only) gives the same values; an unknown arbitration ID is counted and dropped; the same seed gives the same frames.
+  2. pytest: the faulty buses show the injected behaviour in the stored readings; healthy buses do not.
+  3. Standard checks S5 (if the schema changed), S7–S10 pass.
+
+### Step 9.6 — Live bus positions on the line
+
+- **Depends on:** 9.2
+- **Purpose:** Show real buses moving on line 100 next to the simulated panel data.
+- **Concepts to learn:** bounding-box queries, server-side caching and rate limiting against a third-party API, graceful fallback, mapping real trips to demo vehicles honestly
+- **Instructions:**
+  1. Create `lib/transit-positions.ts` (server-only): call `https://v6.bvg.transport.rest/radar` with the line's bounding box, keep only movements of line 100, cache for 10 seconds, stay under the published rate limit, set a timeout constant.
+  2. Assign demo buses to live trips in a stable order (sorted trip ID → demo bus index). The response labels positions `REAL_DATA` and the assignment `SIMULATED`.
+  3. If the API fails or times out, return positions interpolated along the GTFS shape from the timetable, labelled `SIMULATED` with `fallback: true`.
+  4. Add `GET /api/fleets/[fleetId]/transit-lines/[lineId]/positions` (any fleet role, rate-limited).
+- **Definition of done:**
+  1. Jest with a recorded `/radar` fixture: only line 100 is returned; a second call within 10 seconds does not call the API; a timeout returns the fallback with `fallback: true`; the same trips always map to the same demo buses.
+  2. Tests never call the network.
+  3. Standard checks S1–S3, S6, S8–S10 pass.
+
+### Step 9.7 — Forecast vs. actual and fault detection
+
+- **Depends on:** 9.3, 9.5
+- **Purpose:** The core of the monitoring product: catch installations that underperform.
+- **Concepts to learn:** expected-vs-actual ratios, debouncing alerts over several days, avoiding false alarms on cloudy days by comparing to same-day irradiance, alert states
+- **Instructions:**
+  1. Create `telemetry/monitoring/health.py`: for each bus and day, expected kWh = that day's irradiance (simulator weather) × kWp × (1 − realistic shade); actual kWh from rollups; `performance_ratio = actual / expected`.
+  2. Status per bus: `OK`; `DEGRADED` when the ratio is below `DEGRADED_RATIO_THRESHOLD` (0.7) for `DEGRADED_CONSECUTIVE_DAYS` (3) days in a row; `OFFLINE` when no solar charger frames arrived for `OFFLINE_AFTER_HOURS` (24) hours. Days with expected < `MIN_EXPECTED_KWH_FOR_RATIO` are skipped.
+  3. Add `GET /fleets/{fleet_id}/transit-health` returning per-bus status, last 30 days of expected and actual, and the reason. Emit `NOTIFY fleet_events` with `transit.health_changed` on a status change; add the type to `FLEET_EVENT_TYPES`.
+- **Definition of done:**
+  1. pytest: the 9.5 degraded bus becomes `DEGRADED` on day 12 (after 3 low days), not earlier; the offline bus becomes `OFFLINE` 24 hours after its last frame; no healthy bus is ever flagged over 60 simulated days with seed 42; a single cloudy day never flags a bus.
+  2. `npm run api:types:check` exits 0.
+  3. Standard checks S1–S3, S7–S10 pass.
+
+### Step 9.8 — Transit case study page
+
+- **Depends on:** 9.4, 9.6, 9.7, 5.10
+- **Purpose:** One page a recruiter or client can understand in two minutes.
+- **Concepts to learn:** storytelling with data, provenance badges, map rendering with live updates, accessible charts with table fallbacks
+- **Instructions:**
+  1. First add section "8.14 Case study page" to `design-guidelines.md` (layout, badge styles, map, health table).
+  2. Public page `/[locale]/case-studies/berlin-transit` (no login, read-only, demo fleet only) with sections in this order: Brief; Forecast (three scenarios per bus type, savings breakdown, payback, sensitivity chart); Live line 100 (map with real positions using `MAPBOX_API`, buses coloured by health status with text labels); Fleet health (table: bus, type, status, 30-day performance ratio, reason); Forecast vs. actual (expected vs. actual chart for the fleet); Data and assumptions (the inventory table from 9.1 with badges); Disclaimer.
+  3. `components/case-study/ProvenanceBadge.tsx` renders `REAL_DATA`, `ASSUMPTION`, `SIMULATED` with text, not colour alone. Every number on the page uses it.
+  4. Live updates come from the existing fleet event stream (`telemetry.updated`, `transit.health_changed`), throttled as in 5.10.
+  5. Add a link to the page from the home page showcase.
+- **Definition of done:**
+  1. Tests: every section renders with seeded data; every rendered number has a badge; the disclaimer is present; the map shows the fallback label when positions are simulated; the health table states the reason for every non-`OK` bus; each chart has a table view (6.3 pattern if already built, otherwise a simple table).
+  2. The page makes no authenticated API call (test mocks assert only public endpoints are used).
+  3. Standard checks S1–S4, S6, S8–S10 pass.
+- **Owner review (browser):** `/en/case-studies/berlin-transit` and `/de/case-studies/berlin-transit`; buses move on the map; the degraded and offline buses are flagged with their reasons; switch scenarios; read the disclaimer.
+
+### Step 9.9 — Monthly forecast-vs-actual report via n8n
+
+- **Depends on:** 9.7
+- **Purpose:** Deliver value to people who never log in — the reports-nobody-opens problem.
+- **Concepts to learn:** pull-based integrations, signed webhook-style endpoints, low-code workflows as versioned JSON, idempotent monthly jobs
+- **Instructions:**
+  1. Add `GET /api/fleets/[fleetId]/transit-report?month=YYYY-MM` returning forecast vs. actual kWh and savings per bus type, count of buses per health status, and the list of non-`OK` buses. Authenticated by a bearer token `TRANSIT_REPORT_TOKEN` (add to `.env.example`), compared in constant time.
+  2. Add `docs/n8n/transit-monthly-report.json`: an n8n workflow (Schedule trigger on the 1st of each month → HTTP Request to the endpoint → HTML email via the SMTP node), and a short import guide in `docs/transit-case-study.md`.
+- **Definition of done:**
+  1. API tests: missing or wrong token → 401; a bad month → 400; a seeded month returns totals that match a manual SQL aggregate (query and output in the summary).
+  2. `docs/n8n/transit-monthly-report.json` is valid JSON (`node -e "JSON.parse(require('fs').readFileSync(…))"`) and contains no secret values.
+  3. Standard checks S1–S3, S6, S8–S10 pass.
+- **Owner actions:** import the workflow into n8n, set the token and SMTP credentials there, run it once manually.
+
+### Step 9.10 — Case study README and architecture
+
+- **Depends on:** 9.8, 9.9
+- **Purpose:** Make the case study readable without running anything.
+- **Concepts to learn:** architecture diagrams as code, writing limitations honestly, explaining a system to non-engineers
+- **Instructions:**
+  1. Add a "Case study: hypothetical Berlin transit operator" section to `README.md`: the Goal paragraph, a Mermaid diagram (GTFS + radar + PVGIS → yield and forecast; simulator → CAN frames → queue → decoder → readings → rollups → health → page and n8n report), the production mapping table, the three provenance categories, limitations (one line, roof only, simulated telemetry, community positions API, shade is an assumption) and next steps (line ranking by payback, side panels, real CAN logs).
+  2. Update the Status list in `README.md` with Milestone 9.
+- **Definition of done:**
+  1. The Mermaid block renders without syntax errors (`npx -y @mermaid-js/mermaid-cli -i` on the extracted block, or state why it could not run).
+  2. Every component in the diagram exists in the code (list of paths in the summary).
+  3. Standard checks S8–S10 pass.
 
 ---
 
